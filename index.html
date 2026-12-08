@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>realtimevideolab</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 920px; padding: 0 1rem; line-height: 1.45; }
+    canvas { width: 100%; border: 1px solid #999; background: #111; }
+    .panel { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin: 1rem 0; }
+    label { display: grid; gap: .25rem; font-size: .9rem; }
+    input, select { padding: .35rem; }
+    table { border-collapse: collapse; margin: 1rem 0; }
+    th, td { border: 1px solid #bbb; padding: .4rem .7rem; text-align: right; }
+    th { text-align: left; }
+    pre { background: #f3f3f3; padding: 1rem; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>realtimevideolab</h1>
+  <p>Browser benchmark for synthetic video frames. It measures processing latency, jitter, and dropped frames under configurable frame rates and workloads. No camera or network stream is required.</p>
+
+  <canvas id="stage" width="640" height="360" aria-label="Synthetic video benchmark canvas"></canvas>
+
+  <div class="panel">
+    <label>Target FPS
+      <select id="fps">
+        <option>15</option>
+        <option selected>30</option>
+        <option>60</option>
+      </select>
+    </label>
+    <label>Synthetic workload ms
+      <input id="work" type="number" min="0" max="80" step="1" value="8">
+    </label>
+    <label>Frames
+      <input id="frames" type="number" min="30" max="600" step="30" value="180">
+    </label>
+    <button id="run" type="button">Run benchmark</button>
+    <button id="download" type="button" disabled>Download JSON</button>
+  </div>
+
+  <table>
+    <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+    <tbody id="metrics"><tr><td colspan="2">Run a benchmark to populate the table.</td></tr></tbody>
+  </table>
+
+  <h2>Latest result</h2>
+  <pre id="output">No run yet.</pre>
+
+  <script type="module">
+    import { simulatePipeline } from "./src/pipeline.js";
+
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const metricsEl = document.getElementById("metrics");
+    const outputEl = document.getElementById("output");
+    const downloadBtn = document.getElementById("download");
+    let latest = null;
+
+    function drawFrame(index, workloadMs) {
+      const started = performance.now();
+      const w = canvas.width;
+      const h = canvas.height;
+      const gradient = ctx.createLinearGradient(0, 0, w, h);
+      gradient.addColorStop(0, `hsl(${(index * 2) % 360} 70% 45%)`);
+      gradient.addColorStop(1, `hsl(${((index * 5) + 180) % 360} 70% 35%)`);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath();
+      ctx.arc((index * 17) % w, (index * 11) % h, 28, 0, Math.PI * 2);
+      ctx.fill();
+      const image = ctx.getImageData(0, 0, w, h);
+      const data = image.data;
+      for (let i = 0; i < data.length; i += 4 * 97) data[i] = 255 - data[i];
+      ctx.putImageData(image, 0, 0);
+      const busyUntil = performance.now() + Number(workloadMs);
+      while (performance.now() < busyUntil) { /* synthetic CPU load for the benchmark */ }
+      return performance.now() - started;
+    }
+
+    async function runBenchmark() {
+      const fps = Number(document.getElementById("fps").value);
+      const workload = Number(document.getElementById("work").value);
+      const frames = Number(document.getElementById("frames").value);
+      const measured = [];
+      for (let i = 0; i < frames; i += 1) {
+        measured.push(drawFrame(i, workload));
+        if (i % 20 === 0) await new Promise(requestAnimationFrame);
+      }
+      const result = simulatePipeline({ frameCount: frames, targetFps: fps, processDurationsMs: measured });
+      latest = { generatedAt: new Date().toISOString(), browserWorkloadMs: measured, ...result, frames: undefined };
+      const display = {
+        targetFps: result.targetFps,
+        intervalMs: result.intervalMs.toFixed(2),
+        droppedFrames: result.droppedFrames,
+        latency: result.latency,
+        jitterMs: result.jitterMs?.toFixed(3)
+      };
+      metricsEl.innerHTML = Object.entries(display.latency).map(([key, value]) =>
+        `<tr><td>${key}</td><td>${value === null ? "n/a" : Number(value).toFixed(3)}</td></tr>`).join("") +
+        `<tr><td>droppedFrames</td><td>${result.droppedFrames}</td></tr>` +
+        `<tr><td>jitterMs</td><td>${result.jitterMs?.toFixed(3) ?? "n/a"}</td></tr>`;
+      outputEl.textContent = JSON.stringify(display, null, 2);
+      downloadBtn.disabled = false;
+    }
+
+    document.getElementById("run").addEventListener("click", runBenchmark);
+    downloadBtn.addEventListener("click", () => {
+      if (!latest) return;
+      const blob = new Blob([JSON.stringify(latest, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "realtimevideolab-result.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    drawFrame(0, 0);
+  </script>
+</body>
+</html>
